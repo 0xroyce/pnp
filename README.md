@@ -31,8 +31,11 @@ actually lives." That is measurable, and measurement is what loops are good at.
     core/llm.py     thin client for OpenRouter or a local OpenAI-compatible endpoint
     core/runner.py  subprocess isolation + timeout, so a bad experiment can't hang the loop
     core/ledger.py  append-only JSONL + digest for the prompt
-    agent.py        the loop: propose -> execute -> record -> compress
-    state/          ledger.jsonl, stance.md
+    agent.py        Phase 1 worker loop: propose -> execute -> judge -> record
+    orchestrator.py Phase 1 autonomous Carbon-4 PI driving multi-cycle research epochs
+    discover.py     Phase 2 FunSearch / AlphaTensor-style exact circuit & EF discovery engine
+    discovery/      2^n bitset circuit verifier, RUP checker, 4 constructive tasks & champions
+    state/          ledger.jsonl, stance.md, inbox.md, discovery_board.md
 
 ## The loop
 
