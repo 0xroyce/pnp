@@ -59,29 +59,54 @@ def baseline_by_task(rows=None):
 
 
 def sample_parents(task_name, island_id, rng=None):
-    """Return up to 2 diverse valid parent programs from `(task_name, island_id)`."""
+    """Return `[global_champion, island_or_cross_island_partner]` for crossover.
+    Guarantees the mutator never loses working sub-engines from the global champion,
+    while preserving multi-island diversity via the second parent.
+    """
     rng = rng or random.Random()
-    rows = [
-        r for r in load_all()
-        if r.get("valid") and r.get("task") == task_name and r.get("island", 0) == island_id
-    ]
-    if not rows:
-        rows = [r for r in load_all() if r.get("valid") and r.get("task") == task_name]
-    if not rows:
+    all_rows = [r for r in load_all() if r.get("valid") and r.get("task") == task_name]
+    if not all_rows:
         return []
-    # Deduplicate by score+code hash so identical copies don't crowd out diversity
-    uniq = {}
-    for r in rows:
-        key = (r["score"], hash(r.get("code", "")))
-        if key not in uniq:
-            uniq[key] = r
-    ranked = sorted(uniq.values(), key=lambda r: r["score"], reverse=True)
-    if len(ranked) == 1:
-        return [ranked[0]]
-    top = ranked[0]
-    pool = ranked[1 : min(6, len(ranked))]
-    second = rng.choice(pool)
-    return [top, second]
+
+    def dedup_sort(seq):
+        uniq = {}
+        for r in seq:
+            key = (r["score"], hash(r.get("code", "")))
+            if key not in uniq:
+                uniq[key] = r
+        return sorted(uniq.values(), key=lambda r: r["score"], reverse=True)
+
+    global_ranked = dedup_sort(all_rows)
+    champ = global_ranked[0]
+    champ_key = (champ["score"], hash(champ.get("code", "")))
+
+    if len(global_ranked) == 1:
+        return [champ]
+
+    # Symmetric cross-island crossover:
+    # - If `champ` lives on a DIFFERENT island than `island_id`, pair `[champ, best_on_island_id]`.
+    # - If `champ` ALREADY lives on `island_id`, pair `[champ, best_on_other_islands]`!
+    if champ.get("island", 0) != island_id:
+        primary_pool = [
+            r for r in global_ranked[1:]
+            if r.get("island", 0) == island_id and r.get("origin") != "seed"
+        ]
+    else:
+        primary_pool = [
+            r for r in global_ranked[1:]
+            if r.get("island", 0) != island_id and r.get("origin") != "seed"
+        ]
+
+    if primary_pool:
+        top_k = primary_pool[: min(3, len(primary_pool))]
+        partner = top_k[0] if rng.random() < 0.75 else rng.choice(top_k)
+        return [champ, partner]
+
+    global_non_seed = [r for r in global_ranked[1:] if r.get("origin") != "seed"]
+    if global_non_seed:
+        return [champ, global_non_seed[0]]
+
+    return [champ, global_ranked[1]]
 
 
 def save_champion(task_name, record):

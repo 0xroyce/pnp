@@ -104,7 +104,7 @@ class LLMError(RuntimeError):
     """Raised when the LLM endpoint cannot be reached or returns an HTTP/API error."""
 
 
-def _read_sse_or_json(resp, deadline, model_label="", idle_timeout=90):
+def _read_sse_or_json(resp, deadline, model_label="", idle_timeout=150):
     """Read either a streaming SSE response or a standard JSON response with idle + hard deadlines."""
     ctype = (resp.headers.get("Content-Type") or "") if hasattr(resp, "headers") else ""
     if "text/event-stream" not in ctype:
@@ -208,11 +208,11 @@ def _post_chat(payload, timeout):
     ctx = _ssl_context() if BASE.startswith("https://") else None
     model_label = payload.get("model", "")
 
-    for attempt in range(3):
+    for attempt in range(4):
         req = urllib.request.Request(BASE + "/chat/completions", data=body, headers=headers)
         deadline = time.monotonic() + timeout
         try:
-            with urllib.request.urlopen(req, timeout=min(timeout, 60), context=ctx) as r:
+            with urllib.request.urlopen(req, timeout=min(timeout, 90), context=ctx) as r:
                 data = _read_sse_or_json(r, deadline, model_label=model_label)
             if isinstance(data, dict) and data.get("error"):
                 err = data["error"]
@@ -229,23 +229,23 @@ def _post_chat(payload, timeout):
                 payload = {k: v for k, v in payload.items() if k not in ("reasoning", "provider")}
                 body = json.dumps(payload).encode()
                 continue
-            if exc.code in (429, 502, 503, 504) and attempt < 2:
-                time.sleep(1.5 * (attempt + 1))
+            if exc.code in (429, 502, 503, 504) and attempt < 3:
+                time.sleep(2.5 * (attempt + 1))
                 continue
             raise LLMError(f"HTTP {exc.code} from {BASE}: {detail or exc.reason}") from exc
         except TimeoutError as exc:
-            if attempt < 2:
-                print(f"   [{model_label}] {exc} — retrying ({attempt + 2}/3)...",
+            if attempt < 3:
+                print(f"   [{model_label}] {exc} — retrying ({attempt + 2}/4)...",
                       file=sys.stderr, flush=True)
-                time.sleep(2.0)
+                time.sleep(3.0 * (attempt + 1))
                 continue
             raise LLMError(f"timed out waiting for {model_label} at {BASE} ({exc})") from exc
         except (urllib.error.URLError, ConnectionError, OSError) as exc:
             reason = getattr(exc, "reason", exc)
-            if isinstance(reason, TimeoutError) and attempt < 2:
-                print(f"   [{model_label}] socket timeout — retrying ({attempt + 2}/3)...",
+            if attempt < 3:
+                print(f"   [{model_label}] connection/socket retry ({exc}) — retrying ({attempt + 2}/4)...",
                       file=sys.stderr, flush=True)
-                time.sleep(2.0)
+                time.sleep(3.0 * (attempt + 1))
                 continue
             hint = (
                 "check your network / OPENROUTER_API_KEY"

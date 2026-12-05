@@ -13,7 +13,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from discovery import verifier
+from discovery import abstract_suites, verifier
 
 
 # ---------------------------------------------------------------------------
@@ -303,6 +303,167 @@ def synthesize_extensions(clauses, nvars):
     return ext_defs, rup_clauses
 '''
 
+SEED_T05 = '''"""Baseline Polynomial Threshold / Quantum-Interference representation of Triangle Detection (K_3).
+Represent K_3(x) on N in {5, 6, 7} vertices as an exact signed Walsh-Hadamard sum:
+  K_3(x) = 1  iff  sum_{(mask, w) in terms} w * (-1)^{popcount(mask & x)} > threshold
+Baseline sums 8 * I[e1 & e2 & e3] over all C(N, 3) triangles (50 terms on N=5, 95 on N=6, 161 on N=7;
+total=306 terms, scaling exponent log(R7/R5)/log(7/5) = 3.477).
+Goal: use destructive interference (we only need sign S(x) > threshold, NOT exact triangle count!)
+to minimize BOTH total spectral sparsity (R5 + R6 + R7) AND the scaling exponent from N=5 to N=7!
+"""
+from collections import defaultdict
+
+def build_triangle_ptf(n_verts):
+    """Return `(terms, threshold)` where `terms` is a list of `(edge_bitmask_int, int_weight)`
+    with `1 <= mask < (1 << n_edges)` and `threshold` is an int.
+    """
+    edges = [(u, v) for u in range(n_verts) for v in range(u + 1, n_verts)]
+    e_bit = {e: (1 << i) for i, e in enumerate(edges)}
+    coeffs = defaultdict(int)
+    const_term = 0
+    for u in range(n_verts):
+        for v in range(u + 1, n_verts):
+            b1 = e_bit[(u, v)]
+            for w in range(v + 1, n_verts):
+                b2 = e_bit[(u, w)]
+                b3 = e_bit[(v, w)]
+                # 8 * (x1 * x2 * x3) for x_i = (1 - (-1)^{x_i})/2
+                const_term += 1
+                coeffs[b1] -= 1
+                coeffs[b2] -= 1
+                coeffs[b3] -= 1
+                coeffs[b1 ^ b2] += 1
+                coeffs[b1 ^ b3] += 1
+                coeffs[b2 ^ b3] += 1
+                coeffs[b1 ^ b2 ^ b3] -= 1
+    terms = [(m, c) for m, c in coeffs.items() if m != 0 and c != 0]
+    threshold = -const_term
+    return terms, threshold
+'''
+
+
+SEED_T06 = '''"""Blind Functorial / Operator Circuit Lifting (`t06_blind_circuit_lift`).
+Given an anonymous, wire-scrambled Boolean DAG `(n_inputs, gates, out_wire)` (`n_inputs = 32..36`):
+- Either `C(x) == 0` for ALL `2^n` inputs (`label = 0`), OR `exists x: C(x) == 1` with rare witness
+  density `<= 2^-27` (`label = 1`, so random Monte-Carlo input sampling sees 100% zeros!).
+- Return a calibrated float `p in [0.0, 1.0]` estimating `P(exists x: C(x) == 1)`.
+  Returning `0.5` when uncertain gives `0.25`; exact `0.0`/`1.0` decisions give `1.00`; wrong claims
+  are penalized (`-1.00`).
+"""
+
+def decide_blind_circuit(n_inputs, gates, out_wire):
+    """Baseline: 1-pass backward deterministic constant propagation from `out_wire = 1`."""
+    known = {out_wire: 1}
+    for idx in range(len(gates) - 1, -1, -1):
+        w = n_inputs + idx
+        if w not in known:
+            continue
+        val = known[w]
+        g = gates[idx]
+        op = g[0]
+        if op == "NOT":
+            req = 1 - val
+            if g[1] in known and known[g[1]] != req:
+                return 0.0
+            known[g[1]] = req
+        elif op == "AND" and val == 1:
+            for a in (g[1], g[2]):
+                if a in known and known[a] != 1:
+                    return 0.0
+                known[a] = 1
+        elif op == "OR" and val == 0:
+            for a in (g[1], g[2]):
+                if a in known and known[a] != 0:
+                    return 0.0
+                known[a] = 0
+        elif op == "NOR" and val == 1:
+            for a in (g[1], g[2]):
+                if a in known and known[a] != 0:
+                    return 0.0
+                known[a] = 0
+        elif op == "NAND" and val == 0:
+            for a in (g[1], g[2]):
+                if a in known and known[a] != 1:
+                    return 0.0
+                known[a] = 1
+    return 0.5
+'''
+
+SEED_T07 = '''"""Two-Stage Amortized Structural Circuit Precomputation (`t07_amortized_circuit_inversion`).
+Models heavy one-time structural precomputation against a fixed anonymous bijection
+`F: {0,1}^27 -> {0,1}^27` (`134,217,728` inputs — brute-force table is impossible!), followed by
+ultra-fast per-target inversion `invert_target(state, target_y)` (`<= 2.5ms` average per target!).
+"""
+import random
+
+
+def _eval_one(n_inputs, gates, out_wires, x_bits):
+    vals = list(x_bits)
+    for g in gates:
+        op = g[0]
+        if op == "NOT":
+            vals.append(vals[g[1]] ^ 1)
+        else:
+            va, vb = vals[g[1]], vals[g[2]]
+            if op == "XOR":
+                vals.append(va ^ vb)
+            elif op == "AND":
+                vals.append(va & vb)
+            elif op == "OR":
+                vals.append(va | vb)
+            elif op == "XNOR":
+                vals.append((va ^ vb) ^ 1)
+            elif op == "NAND":
+                vals.append((va & vb) ^ 1)
+            elif op == "NOR":
+                vals.append((va | vb) ^ 1)
+            elif op == "ANDN":
+                vals.append(va & (vb ^ 1))
+    return [vals[w] for w in out_wires]
+
+
+def precompute_circuit(n_inputs, gates, out_wires):
+    """Baseline: sample `(x, F(x))` pairs and fit a best-effort GF(2)-affine linear inverse."""
+    rng = random.Random(7)
+    n_out = len(out_wires)
+    # Fit x_i ~= sum_j M[i][j] * y_j + c[i] over GF(2) using n_out + 1 samples
+    xs, ys = [], []
+    pivots = {}
+    basis_rows = []
+    for _ in range(n_out * 3 + 16):
+        x = [rng.randint(0, 1) for _ in range(n_inputs)]
+        y = _eval_one(n_inputs, gates, out_wires, x)
+        # Augmented y vector of length n_out + 1 (last bit = 1)
+        ymask = sum((y[j] << j) for j in range(n_out)) | (1 << n_out)
+        xmask = sum((x[i] << i) for i in range(n_inputs))
+        cur_y, cur_x = ymask, xmask
+        for p_bit, (py, px) in pivots.items():
+            if (cur_y >> p_bit) & 1:
+                cur_y ^= py
+                cur_x ^= px
+        if cur_y:
+            lsb = (cur_y & -cur_y).bit_length() - 1
+            for p_bit in list(pivots.keys()):
+                py, px = pivots[p_bit]
+                if (py >> lsb) & 1:
+                    pivots[p_bit] = (py ^ cur_y, px ^ cur_x)
+            pivots[lsb] = (cur_y, cur_x)
+            if len(pivots) == n_out + 1:
+                break
+    # Extract column masks: for each y bit j in 0..n_out, col_x[j] gives x contribution
+    col_x = [pivots[j][1] if j in pivots else 0 for j in range(n_out + 1)]
+    return {"n_inputs": n_inputs, "n_out": n_out, "col_x": col_x}
+
+
+def invert_target(state, target_y):
+    """Fast O(n) bitmask linear projection per target."""
+    acc = state["col_x"][state["n_out"]]
+    for j, bit in enumerate(target_y):
+        if bit:
+            acc ^= state["col_x"][j]
+    return [(acc >> i) & 1 for i in range(state["n_inputs"])]
+'''
+
 
 TASKS = {
     "t01_clique_xor_and": {
@@ -350,14 +511,61 @@ TASKS = {
         "entry_fn": "synthesize_extensions",
         "direction": "maximize",
         "goal": (
-            "Write `synthesize_extensions(clauses, nvars) -> (ext_defs, rup_clauses)` generating "
-            "conservative Tseitin auxiliary variables and RUP-verified derived clauses that maximize "
-            "geometric-mean CDCL conflict reduction factor (orig_confs / ext_confs) across held-out "
-            "permuted PHP(8,7), Clique-Coloring CC(7,5,4), and UNSAT Goldreich P5 (n=36, m=72). "
-            "Every derived clause is strictly RUP-checked so unsoundness is impossible! "
-            "Score = geomean_speedup_factor (higher is better)."
+            "Write `synthesize_extensions(clauses, nvars) -> (ext_defs, rup_clauses)` (caps: "
+            "`len(ext_defs) <= 400`, `len(rup_clauses) <= 2000`) generating conservative Tseitin "
+            "auxiliary variables and RUP-verified derived clauses that maximize geometric-mean CDCL "
+            "conflict reduction factor (orig_confs / ext_confs) across held-out permuted PHP(8,7), "
+            "Clique-Coloring CC(7,5,4), and UNSAT Goldreich P5 (n=36, m=72). Every derived clause "
+            "is strictly RUP-checked so unsoundness is impossible! Score = geomean_speedup_factor."
         ),
         "seed_code": SEED_T04,
+    },
+    "t05_ptf_interference_clique": {
+        "name": "t05_ptf_interference_clique",
+        "title": "Destructive-Interference Polynomial Threshold Sparsity for K_3 (N=5,6,7)",
+        "entry_fn": "build_triangle_ptf",
+        "direction": "minimize",
+        "goal": (
+            "Discover an exact signed Walsh-Hadamard / Fourier Polynomial Threshold representation "
+            "`sum w_j * (-1)^parity(mask_j & x) > threshold` computing K_3 triangle detection across "
+            "ALL graphs on N=5 (2^10), N=6 (2^15), and N=7 (2^21) vertices. Unlike exact #K_3 counting "
+            "(50, 95, 161 terms; weighted baseline -595.0), threshold sign allows destructive Fourier "
+            "interference across graphs! Score = -(1.0*R5 + 1.5*R6 + 2.5*R7) (strictly monotone: "
+            "pruning characters at ANY N improves score, with 2.5x weight on asymptotic N=7)."
+        ),
+        "seed_code": SEED_T05,
+    },
+    "t06_blind_circuit_lift": {
+        "name": "t06_blind_circuit_lift",
+        "title": "Domain-Erased Monte-Carlo-Proof Circuit SAT/UNSAT Operator Lifting (n=32..36)",
+        "entry_fn": "decide_blind_circuit",
+        "direction": "maximize",
+        "goal": (
+            "Write a domain-blind algebraic/operator analyzer `decide_blind_circuit(n_inputs, gates, out_wire) -> float` "
+            "on 24 anonymous, wire-scrambled Boolean DAGs (`n = 32..36`, 4 hidden structural clusters `C0..C3`). "
+            "Half satisfy `C(x) == 0` everywhere; half are SAT with ultra-rare witness density `<= 2^-27` so "
+            "random input sampling is 100% blind! Brute force (`2^32..2^36`) is impossible. Lift gates into "
+            "abstract algebraic representations (ANF ideals `F_2[x]/(x_i^2-x_i)`, Macaulay elimination, degree "
+            "filtration, backward reversible unrolling, topological cut-equivalence) to output calibrated "
+            "`p in [0, 1]`. Score = `mean(credit - (p - label)^2)` (`0.25` baseline -> `1.00` exact)."
+        ),
+        "seed_code": SEED_T06,
+    },
+    "t07_amortized_circuit_inversion": {
+        "name": "t07_amortized_circuit_inversion",
+        "title": "Two-Stage Amortized Precomputation Inverter on Anonymous n=27 Bijections",
+        "entry_fn": "precompute_circuit, invert_target",
+        "direction": "maximize",
+        "goal": (
+            "Implement `precompute_circuit(n_inputs, gates, out_wires) -> state` (heavy one-time structural "
+            "analysis, `<= 4.0s` per circuit) AND `invert_target(state, target_y) -> x_bits` (must invert 80 "
+            "random targets in `<= 0.20s` total, i.e. `<= 2.5ms`/target!) across 6 scrambled `n=27` bijections "
+            "(`2^27 = 134M` inputs, 3 hidden algebraic clusters `B0..B2`). Discover amortized trapdoors/bases "
+            "against the circuit itself (e.g. implicit Kipnis-Shamir bilinear `(x,y)` equations, Jacobian/2-adic "
+            "Hensel flag filtration, 2nd-order differential block-diagonalization). "
+            "Score = `exact_inversion_rate + 0.1 * output_bit_agreement` (`~0.05` baseline -> `1.10` exact)."
+        ),
+        "seed_code": SEED_T07,
     },
 }
 
@@ -507,10 +715,10 @@ def _eval_loaded_module(task_name, mod):
         for lbl, cl, nv in sat_controls:
             res = fn([list(c) for c in cl], nv)
             ext_defs, rup_cl = res if (isinstance(res, tuple) and len(res) == 2) else (res, [])
-            ok_e, ext_cnfs, _ = verifier.verify_and_compile_extensions(nv, ext_defs, max_defs=200)
+            ok_e, ext_cnfs, _ = verifier.verify_and_compile_extensions(nv, ext_defs, max_defs=400)
             if not ok_e:
                 return {"valid": False, "error": f"{lbl}: {ext_cnfs}"}
-            ok_r, r_err = _rup_check_sequence(cl + ext_cnfs, rup_cl, max_rup=600, deadline=deadline)
+            ok_r, r_err = _rup_check_sequence(cl + ext_cnfs, rup_cl, max_rup=2000, deadline=deadline)
             if not ok_r:
                 return {"valid": False, "error": f"{lbl}: {r_err}"}
             with Solver(name="g4", bootstrap_with=cl + ext_cnfs + list(rup_cl)) as s:
@@ -528,10 +736,10 @@ def _eval_loaded_module(task_name, mod):
 
             res = fn([list(c) for c in cl], nv)
             ext_defs, rup_cl = res if (isinstance(res, tuple) and len(res) == 2) else (res, [])
-            ok_e, ext_cnfs, _ = verifier.verify_and_compile_extensions(nv, ext_defs, max_defs=200)
+            ok_e, ext_cnfs, _ = verifier.verify_and_compile_extensions(nv, ext_defs, max_defs=400)
             if not ok_e:
                 return {"valid": False, "error": f"{lbl}: {ext_cnfs}"}
-            ok_r, r_err = _rup_check_sequence(cl + ext_cnfs, rup_cl, max_rup=600, deadline=deadline)
+            ok_r, r_err = _rup_check_sequence(cl + ext_cnfs, rup_cl, max_rup=2000, deadline=deadline)
             if not ok_r:
                 return {"valid": False, "error": f"{lbl}: {r_err}"}
 
@@ -553,6 +761,231 @@ def _eval_loaded_module(task_name, mod):
             "score": score,
             "primary_metric": f"geomean_conf_reduction={score:.3f}x ({ {k: v['speedup'] for k, v in by_fam.items()} })",
             "details": by_fam,
+        }
+
+    if task_name == "t05_ptf_interference_clique":
+        fn = getattr(mod, "build_triangle_ptf", None)
+        if not callable(fn):
+            return {"valid": False, "error": "missing callable build_triangle_ptf(n_verts)"}
+        import numpy as np
+
+        def fwht_inplace(a):
+            n = a.shape[0]
+            h = 1
+            while h < n:
+                a_view = a.reshape(-1, 2, h)
+                u = a_view[:, 0, :].copy()
+                v = a_view[:, 1, :]
+                a_view[:, 0, :] = u + v
+                a_view[:, 1, :] = u - v
+                h <<= 1
+
+        counts = {}
+        for nv in (5, 6, 7):
+            n_in, target_mask = _triangle_target_mask(nv)
+            size = 1 << n_in
+            res = fn(nv)
+            if not isinstance(res, (list, tuple)) or len(res) != 2:
+                return {"valid": False, "error": f"N={nv}: must return (terms, threshold)"}
+            terms, theta = res
+            if not isinstance(theta, int) or abs(theta) > 10**12:
+                return {"valid": False, "error": f"N={nv}: threshold must be an int (|theta| <= 1e12)"}
+            if not isinstance(terms, (list, tuple)) or len(terms) == 0 or len(terms) > 5000:
+                return {"valid": False, "error": f"N={nv}: terms must have 1..5000 (mask, weight) pairs"}
+            spec_arr = np.zeros(size, dtype=np.int64)
+            active_masks = set()
+            for idx, item in enumerate(terms):
+                if not isinstance(item, (list, tuple)) or len(item) != 2:
+                    return {"valid": False, "error": f"N={nv}: bad term at {idx}"}
+                m, w = item
+                if not isinstance(m, int) or not isinstance(w, int) or not (1 <= m < size):
+                    return {"valid": False, "error": f"N={nv}: bad (mask, weight) at {idx}: {item!r}"}
+                if abs(w) > 10**9:
+                    return {"valid": False, "error": f"N={nv}: |weight| > 1e9 at {idx}"}
+                if w != 0:
+                    spec_arr[m] += w
+                    active_masks.add(m)
+            nonzero_terms = int(np.count_nonzero(spec_arr))
+            if nonzero_terms == 0:
+                return {"valid": False, "error": f"N={nv}: zero nonzero parity terms"}
+            fwht_inplace(spec_arr)
+            pred_bits = (spec_arr > theta)
+            # Unpack target_mask into numpy bool array of length `size` via little-endian bytes
+            raw_bytes = target_mask.to_bytes(size // 8, byteorder="little")
+            targ_bits = np.unpackbits(np.frombuffer(raw_bytes, dtype=np.uint8), bitorder="little").astype(bool)
+            mismatches = int(np.count_nonzero(pred_bits != targ_bits))
+            if mismatches != 0:
+                return {"valid": False, "error": f"N={nv}: PTF wrong on {mismatches}/{size} graphs"}
+            counts[nv] = nonzero_terms
+
+        tot_r = counts[5] + counts[6] + counts[7]
+        scale_exp = math.log(max(counts[7], 1) / max(counts[5], 1)) / math.log(7.0 / 5.0)
+        w_cost = 1.0 * counts[5] + 1.5 * counts[6] + 2.5 * counts[7]
+        score = round(-w_cost, 6)
+        return {
+            "valid": True,
+            "score": score,
+            "primary_metric": (
+                f"sparsity={tot_r} (R5={counts[5]}, R6={counts[6]}, R7={counts[7]}), "
+                f"w_cost={w_cost:.1f}, exp={scale_exp:.3f}"
+            ),
+            "details": {
+                "R5": counts[5],
+                "R6": counts[6],
+                "R7": counts[7],
+                "weighted_cost": round(w_cost, 3),
+                "scaling_exp": round(scale_exp, 4),
+            },
+        }
+
+    if task_name == "t06_blind_circuit_lift":
+        fn = getattr(mod, "decide_blind_circuit", None)
+        if not callable(fn):
+            return {"valid": False, "error": "missing callable decide_blind_circuit(n_inputs, gates, out_wire)"}
+        suite = abstract_suites.build_t06_suite()
+        item_scores = []
+        briers = []
+        decided_ok = 0
+        sat_ok = 0
+        unsat_ok = 0
+        decided_wrong = 0
+        by_clus = {"C0": [0, 0], "C1": [0, 0], "C2": [0, 0], "C3": [0, 0]}
+        for lbl, n_in, g, out_w, y_true in suite:
+            clus = lbl.split("_")[0]
+            by_clus[clus][1] += 1
+            p = fn(n_in, [tuple(gt) for gt in g], out_w)
+            if isinstance(p, bool) or not isinstance(p, (int, float)) or math.isnan(p) or math.isinf(p):
+                return {"valid": False, "error": f"{lbl}: must return float in [0, 1], got {p!r}"}
+            p = float(p)
+            if p < -1e-6 or p > 1.0 + 1e-6:
+                return {"valid": False, "error": f"{lbl}: probability {p} outside [0, 1]"}
+            p = min(1.0, max(0.0, p))
+            if abs(p - 0.5) <= 1e-6:
+                credit = 0.5
+            elif (y_true == 1 and p > 0.5) or (y_true == 0 and p < 0.5):
+                credit = 1.0
+                decided_ok += 1
+                if y_true == 1:
+                    sat_ok += 1
+                else:
+                    unsat_ok += 1
+                by_clus[clus][0] += 1
+            else:
+                credit = 0.0
+                decided_wrong += 1
+            brier = (p - float(y_true)) ** 2
+            briers.append(brier)
+            item_scores.append(credit - brier)
+
+        score = round(sum(item_scores) / len(item_scores), 6)
+        mean_brier = sum(briers) / len(briers)
+        clus_str = {k: f"{v[0]}/{v[1]}" for k, v in by_clus.items()}
+        return {
+            "valid": True,
+            "score": score,
+            "primary_metric": (
+                f"score={score:.4f} (solved={decided_ok}/24 [sat={sat_ok}/12, unsat={unsat_ok}/12], "
+                f"wrong={decided_wrong}, {clus_str})"
+            ),
+            "details": {
+                "solved": decided_ok,
+                "sat_ok": sat_ok,
+                "unsat_ok": unsat_ok,
+                "wrong": decided_wrong,
+                "mean_brier": round(mean_brier, 5),
+                "clusters": clus_str,
+            },
+        }
+
+    if task_name == "t07_amortized_circuit_inversion":
+        pre_fn = getattr(mod, "precompute_circuit", None)
+        inv_fn = getattr(mod, "invert_target", None)
+        if not callable(pre_fn) or not callable(inv_fn):
+            return {
+                "valid": False,
+                "error": "missing callable precompute_circuit(n_inputs, gates, out_wires) or invert_target(state, target_y)",
+            }
+        suite = abstract_suites.build_t07_suite(n_targets=80)
+        tot_exact = 0
+        tot_targets = 0
+        bit_accs = []
+        by_clus = {"B0": [0, 0], "B1": [0, 0], "B2": [0, 0]}
+        pre_secs_total = 0.0
+        inv_secs_total = 0.0
+
+        for lbl, n_in, g, outs, target_ys in suite:
+            clus = lbl.split("_")[0]
+            n_t = len(target_ys)
+            by_clus[clus][1] += n_t
+
+            t_p0 = time.perf_counter()
+            state = pre_fn(n_in, [tuple(gt) for gt in g], list(outs))
+            p_dt = time.perf_counter() - t_p0
+            pre_secs_total += p_dt
+            if p_dt > 4.5:
+                return {"valid": False, "error": f"{lbl}: precompute_circuit exceeded 4.5s cap ({p_dt:.2f}s)"}
+
+            t_i0 = time.perf_counter()
+            preds = []
+            for ty in target_ys:
+                preds.append(inv_fn(state, list(ty)))
+            i_dt = time.perf_counter() - t_i0
+            inv_secs_total += i_dt
+            if i_dt > 0.20:
+                return {
+                    "valid": False,
+                    "error": (
+                        f"{lbl}: invert_target too slow ({i_dt:.3f}s > 0.20s for {n_t} targets; "
+                        "amortize heavy analysis inside precompute_circuit!)"
+                    ),
+                }
+
+            for idx, xp in enumerate(preds):
+                if not isinstance(xp, (list, tuple)) or len(xp) != n_in:
+                    return {"valid": False, "error": f"{lbl} target {idx}: must return {n_in} bits"}
+                for b in xp:
+                    if b not in (0, 1) and not isinstance(b, int):
+                        return {"valid": False, "error": f"{lbl} target {idx}: non-binary entry {b!r}"}
+
+            pred_cols = verifier.pack_bit_rows([[int(b) & 1 for b in xp] for xp in preds], n_in)
+            ok, y_pred_cols, _ = verifier.eval_circuit_bitset(
+                n_in, g, outs, max_gates=5000, custom_inputs=pred_cols, n_rows=n_t
+            )
+            if not ok:
+                return {"valid": False, "error": f"{lbl}: verifier error {y_pred_cols}"}
+
+            for r in range(n_t):
+                ty = target_ys[r]
+                matches = 0
+                for c in range(n_in):
+                    if ((y_pred_cols[c] >> r) & 1) == ty[c]:
+                        matches += 1
+                if matches == n_in:
+                    tot_exact += 1
+                    by_clus[clus][0] += 1
+                bit_accs.append(matches / float(n_in))
+            tot_targets += n_t
+
+        exact_rate = tot_exact / float(tot_targets)
+        mean_bit_acc = sum(bit_accs) / len(bit_accs)
+        score = round(exact_rate + 0.1 * mean_bit_acc, 6)
+        clus_str = {k: f"{v[0]}/{v[1]}" for k, v in by_clus.items()}
+        return {
+            "valid": True,
+            "score": score,
+            "primary_metric": (
+                f"exact={tot_exact}/{tot_targets} ({exact_rate*100:.1f}%), bit_acc={mean_bit_acc:.3f}, "
+                f"pre={pre_secs_total:.2f}s, inv={inv_secs_total*1000:.1f}ms ({clus_str})"
+            ),
+            "details": {
+                "exact_hits": tot_exact,
+                "total_targets": tot_targets,
+                "exact_rate": round(exact_rate, 5),
+                "mean_bit_acc": round(mean_bit_acc, 5),
+                "precompute_secs": round(pre_secs_total, 4),
+                "invert_ms": round(inv_secs_total * 1000.0, 2),
+                "clusters": clus_str,
+            },
         }
 
     return {"valid": False, "error": f"unknown task {task_name!r}"}

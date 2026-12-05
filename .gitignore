@@ -5,3 +5,5 @@ __pycache__/
 .env
 lean/.lake/
 lean/build/
+state/runs/
+state/discovery_latest.log

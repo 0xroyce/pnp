@@ -12,6 +12,12 @@ truth tables and RUP proof checks) with smooth integer/continuous fitness scores
     linear-stretch Goldreich P5 PRG (m=2n) across held-out hypergraphs.
   - `t04_ef_extension_synthesizer`: RUP-verified Extended-Frege auxiliary-variable
     synthesizer scored by geometric-mean CDCL conflict compression on hard UNSATs.
+  - `t05_ptf_interference_clique`: Exact Walsh-Hadamard Polynomial Threshold sparsity
+    for K_3 across N=5,6,7 via destructive Fourier interference.
+  - `t06_blind_circuit_lift`: Domain-erased, Monte-Carlo-proof SAT/UNSAT decision on
+    scrambled n=32..36 circuits via abstract algebraic / operator lifting.
+  - `t07_amortized_circuit_inversion`: Two-stage amortized structural precomputation
+    (`precompute_circuit` -> `<2ms` per-target `invert_target`) on n=27 bijections.
 
 Three-tier OpenRouter loop:
   - PI / Strategist (`google/gemini-4-carbon`): inspects champion code + leaderboard,
@@ -47,21 +53,76 @@ from discovery import population, tasks
 STATE = ROOT / "state"
 INBOX_PATH = STATE / "inbox.md"
 DISC_LOG_PATH = STATE / "discovery_orchestrator.jsonl"
+LATEST_RUN_LOG = STATE / "discovery_latest.log"
+RUNS_DIR = STATE / "runs"
+
+
+class _TeeLogger:
+    """Mirror stdout to both terminal and persistent run log files (line-flushed)."""
+
+    def __init__(self, stream, *file_paths):
+        self._stream = stream
+        self._files = [open(p, "w", encoding="utf-8", buffering=1) for p in file_paths]
+
+    def write(self, data):
+        self._stream.write(data)
+        self._stream.flush()
+        clean = data.replace("\a", "")
+        for fh in self._files:
+            fh.write(clean)
+            fh.flush()
+        return len(data)
+
+    def flush(self):
+        self._stream.flush()
+        for fh in self._files:
+            fh.flush()
+
+    def close(self):
+        for fh in self._files:
+            try:
+                fh.close()
+            except Exception:
+                pass
+
 
 PI_PROMPT = """You are the Principal Investigator guiding a FunSearch / AlphaTensor-style evolutionary
 discovery engine aimed at constructive breakthroughs related to P vs NP and circuit/proof complexity.
 
-Every candidate is 100% EXACT-VERIFIED (exhaustive 2^15..2^21 bitset truth tables for circuits;
-strict RUP proof checking + SAT controls for Extended-Frege extensions). Unsoundness is impossible.
+Every candidate is 100% EXACT-VERIFIED (exhaustive bitset truth tables, FWHT, Glucose4 RUP checks,
+witness-verified blind circuits, or exact forward-evaluated circuit preimages). Unsoundness is impossible.
 
-Key FunSearch superpower to exploit:
-Candidate Python functions run in a 35-second subprocess and return `(gates, outputs)` or
-`(ext_defs, rup_clauses)`. That means a candidate function does NOT have to be a static hand-written
-formula — it can combine **algebraic structure** (e.g. trace(A^3)/2 over GF(2) or Z/4Z bit-sliced,
-inclusion-exclusion, Karatsuba/Laderman/Boolean absorption, common-subexpression factoring, Fourier
-parity tests, co-occurrence hypergraph clustering) WITH **in-constructor optimization** (e.g. greedy
-gate sharing, DAG peephole rewriting, or 1-3 seconds of simulated annealing / hill-climbing inside
-Python before returning the verified circuit)!
+== ARCHITECTURAL LESSON: THINK "WAY ABSTRACTED" (BEYOND SURFACE COMBINATORICS) ==
+1. Do NOT get trapped solely in problem-specific surface combinatorics (Mantel's theorem, Laderman's
+   ring tensor, bespoke PHP pattern-matching). Just as Shor / BQP ignores elliptic-curve geometry and
+   lifts reversible circuits into linear operators & Fourier/spectral invariants, prioritize **domain-blind
+   functorial & operator abstractions**:
+   - Lifting Boolean DAGs into polynomial rings / ANF ideals `F_2[x]/(x_i^2 - x_i)`, Macaulay matrices,
+     symplectic quadratic forms, ZDD/cut-sweeping equivalence classes, or differential/Jacobian flags (`t06`).
+   - Amortized structural precomputation (`t07`): spending heavy one-time compute against a fixed circuit
+     `F` itself (discovering implicit Kipnis-Shamir/Patarin bilinear `(x, y)` relations, 2-adic Hensel
+     filtrations, or higher-order differential block-diagonalizations) so every target `y = F(x)` inverts
+     in `< 2ms`!
+2. Mathematical post-mortem & key algebraic subtleties across active tasks:
+   - `t02_bool_matmul_3x3`: isolated 2x2 wedge sharing `(x&y)|(z&w) ^ (x&z)|(y&w)` cannot compress `C = A*B`
+     because the 27 quartic terms `A[i,k1]*A[i,k2]*B[k1,j]*B[k2,j]` are GF(2)-linearly independent.
+   - `t07_amortized_circuit_inversion` (crucial GF(2) calculus insight for `B2` + latency!): over
+     characteristic 2 (`GF(2)`), black-box finite differences `F(x) ^ F(x ^ (1<<j))` DO NOT satisfy the
+     linear chain rule when internal S-boxes have degree > 1 (higher-order cross-terms pollute `J(x)`!).
+     By contrast, **formal gate-level Leibniz Automatic Differentiation** (`d(a^b) = da^db`,
+     `d(a&b) = a*db ^ b*da`, `d(a|b) = (1^b)*da ^ (1^a)*db`) DOES obey the exact chain rule
+     `DF(x) = L_2 * DG(L_1 x) * L_1` for arbitrary degree! Also prune dead `dual_quad_x`/`deg3_inv` code
+     from `t07` and keep 4-byte LUT matrix-vector tables so `inv < 90ms` (well below the 200ms limit!).
+   - `t04_ef_extension_synthesizer` (`p5_unsat` CNF encoding note): `p5_unsat` has **zero 5-clauses**! Each
+     predicate is Tseitin-encoded as 3 clauses (`[-t, a], [-t, b], [t, -a, -b]` up to sign flips) PLUS an
+     8-clause 4-variable XOR block over `(v0, v1, v2, t)`. Detecting 8-clause 4-XOR blocks directly extracts
+     all 72 parity equations for GF(2) Gaussian elimination via Extended-Frege XOR gates + 1-step RUP!
+   - `t06_blind_circuit_lift` (`C1` ~2,980-gate arithmetic/miter DAGs): notice that two circuits computing
+     the same product/sum with DIFFERENT adder-tree associativity (e.g. sequential vs balanced tree) have
+     NON-equivalent internal carry wires, so local Boolean FRAIG/k-cut sweeping cannot merge them! Instead,
+     extract half/full-adder linear relations `sum + 2*carry - a - b - c = 0` over `Q` / `F_p` (just like
+     algebraic Z-ring miter verification) to cancel all internal carries across arbitrary tree topologies
+     and isolate any non-zero fault cone `trig` for backward witness solving!
 
 == AVAILABLE TASKS ==
 {task_specs}
@@ -101,7 +162,7 @@ MUTATE_PROMPT = """You are an evolutionary code-synthesis engine (FunSearch / Al
 Your job is to write an improved, 100%-exact Python module for task `{task_name}` (`{title}`).
 
 == TASK SPECIFICATION ==
-Entry function required: `def {entry_fn}(...)`
+Required entry function(s): `{entry_fn}`
 Goal: {goal}
 
 Constraints:
@@ -111,13 +172,23 @@ Constraints:
   Wire `0 .. n_inputs-1` are the primary inputs; gate `k` (0-indexed) creates wire `n_inputs + k`
   and may ONLY reference wires `< n_inputs + k`.
   NOTE: `XOR` and `NOT` count as **0 nonlinear gates** (`AND`, `OR`, `NAND`, `NOR`, `ANDN` each count as 1 nonlinear gate)!
-- For `t04_ef_extension_synthesizer`, `ext_defs` allows `("AND"|"OR"|"XOR", l1, l2)` and
+- For `t04_ef_extension_synthesizer`, `ext_defs` (max `400`) allows `("AND"|"OR"|"XOR", l1, l2)` and
   `("XOR3"|"MAJ3"|"ITE", l1, l2, l3)`, defining fresh variables `nvars + 1, nvars + 2, ...`, and every
-  clause in `rup_clauses` MUST be 1-step Reverse Unit Propagation (RUP) derivable from
+  clause in `rup_clauses` (max `2000`) MUST be 1-step Reverse Unit Propagation (RUP) derivable from
   `clauses + ext_clauses + earlier_rup_clauses`!
-- Must finish within 25 seconds total runtime. You MAY use clean helper functions, memoized CSE
-  deduplication (never emit duplicate `(op, min(a,b), max(a,b))` gates!), algebraic decompositions,
-  or fast deterministic search inside `{entry_fn}`.
+- For `t05_ptf_interference_clique`, `build_triangle_ptf(n_verts)` returns `(terms, threshold)` where
+  `terms` is a list of `(edge_bitmask_int, int_weight)` (`1 <= mask < (1<<n_edges)`) and `threshold` is
+  an `int`, verified across ALL graphs via Fast Walsh-Hadamard Transform (`sum w * (-1)^popcount(m & x) > threshold`).
+  Score is strictly monotone `-(1.0*R5 + 1.5*R6 + 2.5*R7)` — every character pruned at any N improves score!
+- For `t06_blind_circuit_lift`, `decide_blind_circuit(n_inputs, gates, out_wire)` receives an anonymous,
+  wire-scrambled circuit (`n_inputs = 32..36`) where SAT witnesses have density `<= 2^-25` (Monte Carlo
+  random sampling is 100% blind!). Return a float `p in [0.0, 1.0]` estimating `P(exists x: C(x)==1)`.
+- For `t07_amortized_circuit_inversion`, implement BOTH `precompute_circuit(n_inputs, gates, out_wires) -> state`
+  (up to ~3.5s per circuit to analyze/decompose `F`) AND `invert_target(state, target_y) -> x_bits`
+  (must invert 80 targets in `<= 0.16s` total, i.e. `<= 2ms` per target!).
+- Must finish within 28 seconds total runtime. Keep total file size concise (`< 750` lines): actively
+  DELETE dead/unused fallback functions from parent code that do not contribute to solved instances so
+  your module stays fast, clean, and well within output limits!
 
 == PI MATHEMATICAL STRATEGY FOR THIS MUTATION (ISLAND {island}) ==
 {strategy}
@@ -149,8 +220,9 @@ def _champions_code_text(only_task=None):
         if not rec:
             continue
         code = rec.get("code", "")
-        if len(code) > 3500:
-            code = code[:3500] + "\n# ... [truncated]"
+        cap = 7500 if only_task else 2800
+        if len(code) > cap:
+            code = code[:cap] + "\n# ... [truncated]"
         chunks.append(
             f"=== {tname} (score={rec['score']:.4f} | {rec.get('primary_metric')}) ===\n{code}"
         )
@@ -179,7 +251,7 @@ def _log_pi(entry):
         f.write(json.dumps({"ts": round(time.time(), 2), **entry}) + "\n")
 
 
-def run_pi_plan(epoch, forced_task=None):
+def run_pi_plan(epoch, gen_counter=0, forced_task=None):
     board = population.BOARD_PATH.read_text() if population.BOARD_PATH.exists() else "(no board)"
     note = (
         f"IMPORTANT: The user pinned `--task {forced_task}` — schedule ALL `mutations` on `{forced_task}`!"
@@ -200,11 +272,11 @@ def run_pi_plan(epoch, forced_task=None):
         required=("status", "notify_user", "headline", "diagnosis", "mutations"),
         temperature=0.35,
         max_tokens=12288,
-        timeout=300,
+        timeout=420,
         model=llm.ORCHESTRATOR_MODEL,
-        reasoning_max_tokens=2048,
+        reasoning_effort="low",
     )
-    _log_pi({"epoch": epoch, **dec})
+    _log_pi({"epoch": epoch, "at_gen": gen_counter, **dec})
     return dec
 
 
@@ -212,10 +284,15 @@ def run_single_mutation(gen_num, task_name, island, strategy, rng):
     spec = tasks.TASKS[task_name]
     parents = population.sample_parents(task_name, island, rng=rng)
     parent_best = parents[0]["score"] if parents else -1e9
-    parents_txt = "\n\n".join(
-        f"--- Parent {idx + 1} (score={p['score']:.4f} | {p.get('primary_metric')}) ---\n{p['code']}"
-        for idx, p in enumerate(parents)
-    ) or spec["seed_code"]
+    p_chunks = []
+    for idx, p in enumerate(parents):
+        p_code = p["code"]
+        if idx > 0 and len(parents[0]["code"]) + len(p_code) > 52000:
+            p_code = p_code[:18000] + "\n# ... [Parent 2 truncated for prompt compactness]"
+        p_chunks.append(
+            f"--- Parent {idx + 1} (gen={p.get('gen')} isl={p.get('island')} score={p['score']:.4f} | {p.get('primary_metric')}) ---\n{p_code}"
+        )
+    parents_txt = "\n\n".join(p_chunks) or spec["seed_code"]
 
     prompt = MUTATE_PROMPT.format(
         task_name=task_name,
@@ -229,14 +306,15 @@ def run_single_mutation(gen_num, task_name, island, strategy, rng):
     )
     reply = llm.chat_json(
         [
-            {"role": "system", "content": "You write exact, self-contained mathematical Python programs. JSON only."},
+            {"role": "system", "content": "You write exact, concise, self-contained mathematical Python programs. JSON only."},
             {"role": "user", "content": prompt},
         ],
         required=("idea", "code"),
         temperature=0.55,
-        max_tokens=24576,
-        timeout=300,
+        max_tokens=32768,
+        timeout=540,
         model=llm.MODEL,
+        reasoning_effort="low",
     )
     idea = (reply.get("idea") or "").strip()
     code = reply.get("code") or ""
@@ -279,6 +357,8 @@ def main():
                     help="pause and return to user as soon as a new global record is verified")
     ap.add_argument("--stop-on-milestone", action="store_true",
                     help="pause when PI declares milestone/breakthrough/wrap_up")
+    ap.add_argument("--log-file", type=str, default=None,
+                    help="optional custom path for run log (always mirrors to state/discovery_latest.log)")
     args = ap.parse_args()
 
     if args.board:
@@ -286,9 +366,25 @@ def main():
         print(population.BOARD_PATH.read_text())
         return
 
+    STATE.mkdir(exist_ok=True)
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    archive_log = pathlib.Path(args.log_file) if args.log_file else (RUNS_DIR / f"discover_{stamp}.log")
+    orig_stdout = sys.stdout
+    tee = _TeeLogger(orig_stdout, LATEST_RUN_LOG, archive_log)
+    sys.stdout = tee
+    try:
+        _run_main_loop(args, archive_log)
+    finally:
+        sys.stdout = orig_stdout
+        tee.close()
+
+
+def _run_main_loop(args, archive_log):
     print(
         f"discover (Phase 2 FunSearch): {llm.BASE}\n"
-        f"  PI={llm.ORCHESTRATOR_MODEL}  mutator={llm.MODEL}"
+        f"  PI={llm.ORCHESTRATOR_MODEL}  mutator={llm.MODEL}\n"
+        f"  log={LATEST_RUN_LOG} (archive: {archive_log})"
     )
     population.ensure_seeded(verbose=True)
     if args.seed_only:
@@ -301,12 +397,24 @@ def main():
     records_broken = []
 
     for ep in range(1, args.epochs + 1):
-        print(f"\n=== Discovery Epoch {ep}/{args.epochs}: PI ({llm.ORCHESTRATOR_MODEL}) planning mutations ===")
-        try:
-            dec = run_pi_plan(ep, forced_task=args.task)
-        except llm.LLMError as exc:
-            print(f"PI error: {exc}", file=sys.stderr)
-            sys.exit(1)
+        reused = False
+        if ep == 1 and not args.task and DISC_LOG_PATH.exists():
+            lines = [l.strip() for l in DISC_LOG_PATH.read_text().splitlines() if l.strip()]
+            if lines:
+                try:
+                    cached = json.loads(lines[-1])
+                    if cached.get("at_gen", 0) == gen_counter and cached.get("mutations"):
+                        dec, reused = cached, True
+                        print(f"\n=== Discovery Epoch {ep}/{args.epochs}: Using cached PI plan at gen {gen_counter} ===")
+                except Exception:
+                    pass
+        if not reused:
+            print(f"\n=== Discovery Epoch {ep}/{args.epochs}: PI ({llm.ORCHESTRATOR_MODEL}) planning mutations ===")
+            try:
+                dec = run_pi_plan(ep, gen_counter=gen_counter, forced_task=args.task)
+            except llm.LLMError as exc:
+                print(f"PI error: {exc}", file=sys.stderr)
+                sys.exit(1)
 
         status = (dec.get("status") or "continue").strip().lower()
         notify = bool(dec.get("notify_user"))
@@ -319,11 +427,12 @@ def main():
         print(f"  diagnosis: {diagnosis}")
 
         if notify or status in ("breakthrough", "milestone", "wrap_up"):
-            _write_inbox(status, headline, diagnosis, dec.get("user_report", ""), gen_counter)
+            if not reused:
+                _write_inbox(status, headline, diagnosis, dec.get("user_report", ""), gen_counter)
 
-        if status in ("breakthrough", "wrap_up") or not muts:
+        if status == "wrap_up" or not muts:
             break
-        if status == "milestone" and args.stop_on_milestone:
+        if status in ("milestone", "breakthrough") and args.stop_on_milestone and ep > 1:
             break
 
         hit_record_this_epoch = False
@@ -339,8 +448,10 @@ def main():
             try:
                 rec, prev_best = run_single_mutation(gen_counter, tname, isl, strat, rng)
             except llm.LLMError as exc:
-                print(f"mutator error: {exc}", file=sys.stderr)
-                sys.exit(1)
+                gen_counter -= 1
+                print(f"   mutation skipped due to transient LLM error ({exc}) — continuing...")
+                time.sleep(4.0)
+                continue
             except Exception as exc:
                 print(f"   mutation skipped ({exc})")
                 continue
@@ -371,7 +482,8 @@ def main():
     for r in records_broken:
         print(f"  ★ {r['task']} (gen {r['gen']}): score={r['score']:.4f} -> {r['primary_metric']}")
         print(f"    idea: {r.get('idea')}")
-    print(f"\nLeaderboard: {population.BOARD_PATH}\a")
+    print(f"\nLeaderboard: {population.BOARD_PATH}")
+    print(f"Run log:     {LATEST_RUN_LOG}\a")
     print("=" * 72)
 
 
