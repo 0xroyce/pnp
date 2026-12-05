@@ -3,6 +3,8 @@
 Not a theorem prover. A machine for turning beliefs into falsifiable claims and
 running them until they die or survive.
 
+> **Full Research Monograph (`PAPER.md`):** See [`PAPER.md`](PAPER.md) for the complete synthesis of Phase 1 (Cycles 1–110 empirical & causal SAT audit), Phase 2 (Generations 1–109 FunSearch circuit, Extended-Frege & operator-lifting discoveries), and Phase 3 ($n = 12 \dots 256$ asymptotic Dickson-rank scaling in `e34` + Lean 4 kernel-checked proofs in `lean/Proofs/Phase2.lean`).
+
 ## The three rules
 
 1. **No claim without a falsifier.** Every assertion in the ledger must point at
